@@ -100,6 +100,7 @@
 </div>
 <script>
 var LAN_IP = __LAN_IP_JSON__;
+var LAN_SHARE = __LAN_SHARE_JSON__;
 var cardsEl = document.getElementById('cards');
 var statusBarEl = document.getElementById('statusBar');
 var isLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
@@ -111,9 +112,9 @@ function buildUrl(port, host) {
 function render(ports) {
   var host = isLocal ? 'localhost' : location.hostname;
   statusBarEl.innerHTML = '<span class="status-badge">运行中：<strong>' + ports.length + '</strong> 个服务</span>' +
-    (isLocal && LAN_IP !== 'localhost'
+    (LAN_SHARE && isLocal && LAN_IP !== 'localhost'
       ? '<span class="status-badge">局域网：<strong>' + LAN_IP + ':' + location.port + '</strong></span>'
-      : '');
+      : '<span class="status-badge">访问范围：<strong>仅本机</strong></span>');
   if (ports.length === 0) {
     cardsEl.innerHTML = '<div class="empty-state"><div class="icon">📡</div><p>暂无运行中的开发服务<br>在 Easy Build 中启动开发任务后，端口将自动出现在这里</p></div>';
     return;
@@ -122,7 +123,7 @@ function render(ports) {
     var primaryUrl = buildUrl(p.port, host);
     var displayName = p.groupName ? p.groupName + ' · ' + p.projectName : p.projectName;
     var links = '<a class="visit-btn" href="' + escHtml(primaryUrl) + '" target="_blank" rel="noopener">访问 ↗</a>';
-    if (isLocal && LAN_IP !== 'localhost') {
+    if (LAN_SHARE && isLocal && LAN_IP !== 'localhost') {
       var lanUrl = buildUrl(p.port, LAN_IP);
       links += '<a class="visit-btn secondary" href="' + escHtml(lanUrl) + '" target="_blank" rel="noopener">局域网 ↗</a>';
     }

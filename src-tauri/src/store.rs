@@ -1,4 +1,4 @@
-use crate::model::{AppResult, Project};
+use crate::model::{default_editor_options, AppResult, AppSettings, Project};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -10,6 +10,58 @@ struct Config {
 pub struct ProjectStore {
     path: PathBuf,
     projects: Vec<Project>,
+}
+
+pub struct SettingsStore {
+    path: PathBuf,
+    settings: AppSettings,
+    persisted: bool,
+}
+
+impl SettingsStore {
+    pub fn load(data_dir: PathBuf) -> AppResult<Self> {
+        fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+        let path = data_dir.join("settings.json");
+        if path.exists() {
+            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            let loaded = serde_json::from_slice::<AppSettings>(&bytes)
+                .map_err(|e| format!("设置文件无法读取 {}: {e}", path.display()))?
+                .normalize();
+            Ok(Self {
+                path,
+                settings: loaded,
+                persisted: true,
+            })
+        } else {
+            Ok(Self {
+                path,
+                settings: AppSettings::default().normalize(),
+                persisted: false,
+            })
+        }
+    }
+
+    pub fn get(&self) -> (AppSettings, bool) {
+        (self.settings.clone(), self.persisted)
+    }
+
+    pub fn settings(&self) -> AppSettings {
+        self.settings.clone()
+    }
+
+    pub fn save(&mut self, incoming: AppSettings) -> AppResult<AppSettings> {
+        let mut normalized = incoming.normalize();
+        if !self.persisted && normalized.editor_options.is_empty() {
+            normalized.editor_options = default_editor_options();
+        }
+        let content = serde_json::to_vec_pretty(&normalized).map_err(|e| e.to_string())?;
+        let temporary = self.path.with_extension("json.tmp");
+        fs::write(&temporary, content).map_err(|e| e.to_string())?;
+        fs::rename(&temporary, &self.path).map_err(|e| e.to_string())?;
+        self.settings = normalized.clone();
+        self.persisted = true;
+        Ok(normalized)
+    }
 }
 
 impl ProjectStore {
@@ -164,6 +216,34 @@ mod tests {
             fs::read_to_string(root.join("projects.json")).unwrap(),
             "invalid json"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn settings_store_normalizes_and_persists_atomically() {
+        let root = std::env::temp_dir().join(format!("easy-build-settings-{}", new_id()));
+        let mut store = SettingsStore::load(root.clone()).unwrap();
+        assert!(!store.get().1);
+        let saved = store
+            .save(AppSettings {
+                theme_preference: "dark".into(),
+                editor_options: Vec::new(),
+                global_naming_rule: "  ".into(),
+                shortcut_aliases: vec![" 联调A ".into(), "联调A".into(), "".into()],
+                nav_port: 80,
+                nav_lan_share: true,
+            })
+            .unwrap();
+        assert_eq!(saved.theme_preference, "dark");
+        assert_eq!(saved.editor_options.len(), 3);
+        assert_eq!(saved.global_naming_rule, "{displayName}_{profile}_{datetime}");
+        assert_eq!(saved.shortcut_aliases, vec!["联调A"]);
+        assert_eq!(saved.nav_port, 8000);
+        assert!(saved.nav_lan_share);
+
+        let reloaded = SettingsStore::load(root.clone()).unwrap();
+        assert!(reloaded.get().1);
+        assert_eq!(reloaded.settings(), saved);
         fs::remove_dir_all(root).unwrap();
     }
 }

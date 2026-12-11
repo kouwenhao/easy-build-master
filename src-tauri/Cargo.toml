@@ -1,6 +1,6 @@
 [package]
 name = "easy-build-master"
-version = "1.0.2"
+version = "1.1.0"
 description = "Windows desktop tool for front-end projects and releases"
 edition = "2021"
 

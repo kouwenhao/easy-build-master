@@ -14,12 +14,16 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
 };
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{DragDropEvent, Emitter, Manager, RunEvent, WindowEvent};
 
 pub struct AppState {
     pub store: Mutex<store::ProjectStore>,
+    pub settings: Mutex<store::SettingsStore>,
+    pub nav: nav::NavController,
     pub tasks: tasks::TaskManager,
     pub stats: Mutex<Value>,
+    pub window_paused: AtomicBool,
+    pub stats_wake: tokio::sync::Notify,
     pub quitting: AtomicBool,
     pub exit_ready: AtomicBool,
 }
@@ -55,25 +59,77 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
-            let store = store::ProjectStore::load(app.path().app_data_dir()?)
-                .map_err(std::io::Error::other)?;
+            let data_dir = app.path().app_data_dir()?;
+            let store =
+                store::ProjectStore::load(data_dir.clone()).map_err(std::io::Error::other)?;
+            let settings_store =
+                store::SettingsStore::load(data_dir).map_err(std::io::Error::other)?;
+            let initial_settings = settings_store.settings();
+            let (nav_controller, nav_rx) = nav::NavController::new(
+                initial_settings.nav_port,
+                initial_settings.nav_lan_share,
+            );
             app.manage(AppState {
-                store: Mutex::new(store), tasks: tasks::TaskManager::default(),
-                stats: Mutex::new(json!({"cpuUsage": null, "memoryUsed": 0, "memoryTotal": 0, "memoryUsage": 0, "timestamp": model::now()})),
-                quitting: AtomicBool::new(false), exit_ready: AtomicBool::new(false),
+                store: Mutex::new(store),
+                settings: Mutex::new(settings_store),
+                nav: nav_controller,
+                tasks: tasks::TaskManager::default(),
+                stats: Mutex::new(json!({
+                    "cpuUsage": null,
+                    "memoryUsed": 0,
+                    "memoryTotal": 0,
+                    "memoryUsage": 0,
+                    "timestamp": model::now()
+                })),
+                window_paused: AtomicBool::new(false),
+                stats_wake: tokio::sync::Notify::new(),
+                quitting: AtomicBool::new(false),
+                exit_ready: AtomicBool::new(false),
             });
             system::start(app.handle().clone());
-            nav::start(app.handle().clone());
+            nav::start(app.handle().clone(), nav_rx);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![commands::deploy_master])
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 if !window.state::<AppState>().exit_ready.load(Ordering::SeqCst) {
                     api.prevent_close();
                     request_exit(window.app_handle());
                 }
             }
+            WindowEvent::Resized(_) | WindowEvent::Focused(_) => {
+                let paused = window.is_minimized().unwrap_or(false)
+                    || !window.is_visible().unwrap_or(true);
+                let state = window.state::<AppState>();
+                let was_paused = state.window_paused.swap(paused, Ordering::SeqCst);
+                if was_paused && !paused {
+                    state.stats_wake.notify_one();
+                }
+            }
+            WindowEvent::DragDrop(drag_event) => match drag_event {
+                DragDropEvent::Enter { paths, .. } => {
+                    let _ = window.emit(
+                        "app:drag-drop",
+                        json!({ "kind": "enter", "count": paths.len() }),
+                    );
+                }
+                DragDropEvent::Leave => {
+                    let _ = window.emit("app:drag-drop", json!({ "kind": "leave" }));
+                }
+                DragDropEvent::Drop { paths, .. } => {
+                    let strings: Vec<String> = paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect();
+                    let _ = window.emit(
+                        "app:drag-drop",
+                        json!({ "kind": "drop", "paths": strings }),
+                    );
+                }
+                _ => {}
+            },
+            _ => {}
         })
         .build(context)
         .expect("无法启动 Easy Build Master");

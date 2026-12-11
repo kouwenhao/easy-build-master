@@ -67,7 +67,7 @@ async function main() {
     await page.screenshot({ path: path.join(outputDir, 'compact-rail.png') });
 
     await page.locator('[aria-label="打开设置"]').click();
-    await page.getByText('当前版本 v1.0.2', { exact: true }).waitFor();
+    await page.getByText('当前版本 v1.1.0', { exact: true }).waitFor();
     if (errors.length) throw new Error(`页面运行错误：${errors.join('; ')}`);
     console.log(`截图已保存：${outputDir}`);
   } finally {

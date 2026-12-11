@@ -3,8 +3,8 @@
 Windows 桌面端前端项目管理与发布工具。  
 用于统一管理本地前端项目、执行快捷命令、编辑 `.env` 文件，并将构建产物一键压缩为 zip 发布包。
 
-**最新版本 v1.0.2** 采用 Tauri 2 + Rust，提供 Windows x64 安装包。
-可在 [GitHub 发行页](https://github.com/kouwenhao/easy-build-master/releases/tag/v1.0.2) 下载，或 [从 Gitee 直接下载安装包](https://gitee.com/baolongge/easy-build/releases/download/v1.0.2/Front-End%20Deploy%20Master_1.0.2_x64-setup.exe)。版本变更见 [更新日志](./CHANGELOG.md)。
+**最新版本 v1.1.0** 采用 Tauri 2 + Rust，提供 Windows x64 安装包。
+可在 [GitHub 发行页](https://github.com/kouwenhao/easy-build-master/releases/tag/v1.1.0) 下载，或 [从 Gitee 直接下载安装包](https://gitee.com/baolongge/easy-build/releases/download/v1.1.0/Front-End%20Deploy%20Master_1.1.0_x64-setup.exe)。版本变更见 [更新日志](./CHANGELOG.md)。
 
 ![应用总览](./docs/images/overview.png)
 
@@ -12,18 +12,17 @@ Windows 桌面端前端项目管理与发布工具。
 
 ## 核心能力
 
-- 添加本地前端项目目录，自动读取 `package.json` 中的 `name`、`version`、`scripts`
-- 支持项目别名、Build 命令、产物目录、导出目录配置
-- 快捷指令支持手动输入，也支持从 `package.json scripts` 导入
-- 应用内实时查看任务日志，并可停止运行中的命令
-- 控制台仅保留最近 500 行日志；后台任务输出不会触发当前日志视图刷新
+- 添加本地前端项目目录（支持单个选择、工作区父目录批量扫描或直接拖入文件夹），自动识别 `pnpm` / `npm` / `yarn` / `bun`
+- 支持项目全局搜索与状态过滤（运行中 / 已打包 / 目录异常），目录移动后支持一键重新定位路径并保留原配置
+- 支持项目别名、分组、端类型、多套发布方案（Build 命令、产物目录、导出目录、方案独立命名规则、可选过滤 `.map` 文件）
+- 快捷指令支持最多 8 条（手动输入或从 `package.json scripts` 导入），左键一键直跑，也可按需附加运行备注
+- 应用内实时查看任务日志、执行耗时与产物大小，支持日志关键字筛选、一键复制、清理已完成记录及停止命令
+- 控制台仅保留最近 500 行日志；后台任务输出不会触发当前日志视图刷新，窗口最小化时自动休眠后台采样推送
 - 顶部端口管理图标可扫描 TCP / UDP 占用，按端口、PID、进程名搜索并结束占用进程
-- 点击顶部地球图标，在默认浏览器打开 `http://localhost:8000/`，查看运行中的开发服务
-- 一键构建并导出发布 zip
-- 默认导出目录为 `dist-releases`
-- 压缩包命名格式：`项目别名或项目名_YYYY年MM月DD日_HH时mm分ss秒.zip`
-- 支持读取与编辑项目根目录下的 `.env` / `.env.*` 文件
-- 支持项目拖动排序、浅色 / 深色主题、顶部 CPU / 内存状态展示
+- 点击顶部地球图标打开开发服务导航页（可在设置中自定义端口与局域网共享开关，端口冲突自动顺延）
+- 一键构建并导出发布 zip（默认导出目录为 `dist-releases`）
+- 支持读取与编辑项目根目录下的 `.env` / `.env.*` 及 `vite.config.*` / `vue.config.*` / `next.config.*` / `nuxt.config.*` 等构建配置
+- 全局设置与项目配置统一落盘到应用数据目录，支持单个 JSON 完整备份导入与导出
 
 ## 界面预览
 
@@ -62,7 +61,7 @@ Windows 桌面端前端项目管理与发布工具。
 - Rust stable（MSVC 工具链）
 - Visual Studio C++ Build Tools 与 Windows SDK
 - Microsoft Edge WebView2 Runtime
-- 项目本身所需包管理器：`pnpm` / `npm` / `yarn`
+- 项目本身所需包管理器：`pnpm` / `npm` / `yarn` / `bun`
 
 ## 本地调试运行
 
@@ -88,7 +87,7 @@ npm run dist:win
 默认安装包输出目录：
 
 ```text
-src-tauri/target/release/bundle/nsis/Front-End Deploy Master_1.0.2_x64-setup.exe
+src-tauri/target/release/bundle/nsis/Front-End Deploy Master_1.1.0_x64-setup.exe
 ```
 
 ## 文档导航
@@ -115,7 +114,7 @@ npm run dist:win
 
 ## 数据存储
 
-项目配置保存在 `%APPDATA%/com.codex.frontenddeploymaster/projects.json` 中，通常包括：
+项目配置与全局偏好分别保存在 `%APPDATA%/com.codex.frontenddeploymaster/projects.json` 与 `settings.json` 中，配置导出功能会将两者合并备份到同一个 JSON 文件。通常包括：
 
 - 项目路径
 - 项目别名
@@ -131,8 +130,7 @@ docs/               图文文档与截图
 docs/images/        README / 教程截图
 src-tauri/          Tauri 配置与 Rust 后端
 src/desktop.ts      前端桌面 API 适配层
-electron/           迁移前实现参考，不参与当前运行和安装包
-scripts/            文档截图生成脚本
+scripts/            桌面开发启动、原生回归测试与文档截图脚本
 shared/             前后端共享类型
 src/                React 前端界面
 src-tauri/target/   Rust 编译产物与 Windows 安装包（忽略提交）
@@ -155,4 +153,4 @@ src-tauri/target/   Rust 编译产物与 Windows 安装包（忽略提交）
 
 旧版 Chromium localStorage 中的主题、编辑器列表、全局命名规则和运行别名历史不会自动迁移，需要在设置中重新配置。
 
-v1.0.2 请从发行页下载安装包手动更新。配置应用内更新的步骤见 [Tauri 迁移与发布](./docs/Tauri迁移.md)。
+v1.1.0 请从发行页下载安装包手动更新。配置应用内更新的步骤见 [Tauri 迁移与发布](./docs/Tauri迁移.md)。

@@ -32,15 +32,22 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 pub struct Runtime {
     pub cancelled: AtomicBool,
     pub process_id: AtomicU32,
+    pub detected_port: AtomicU32,
     finished: AtomicBool,
     done: Notify,
     pub port_info: Value,
+    pub state_event: Mutex<Value>,
 }
 
 #[derive(Default)]
 pub struct TaskManager {
     pub active: Mutex<HashMap<String, Arc<Runtime>>>,
     pub ports: Mutex<HashMap<String, Value>>,
+}
+
+struct PackageOutcome {
+    path: String,
+    size: u64,
 }
 
 impl Runtime {
@@ -74,6 +81,9 @@ pub fn start(
     note: String,
     naming_rule: Option<String>,
 ) -> AppResult<Value> {
+    if project.path_missing || !Path::new(&project.root_path).is_dir() {
+        return Err(format!("项目目录不存在，请先重新定位目录: {}", project.root_path));
+    }
     let state = app.state::<AppState>();
     let mut active = state.tasks.active.lock().map_err(|e| e.to_string())?;
     if state.quitting.load(Ordering::SeqCst) {
@@ -121,25 +131,43 @@ pub fn start(
             .unwrap_or_else(|| shortcut.as_ref().unwrap().label.clone())
     );
     let id = new_id();
+    let mut initial_event = json!({
+        "id": id,
+        "projectId": project.id,
+        "projectName": project.display_name(),
+        "title": title,
+        "kind": if profile.is_some() { "package" } else { "shortcut" },
+        "status": "running",
+        "command": command,
+        "startedAt": now(),
+        "runAlias": note
+    });
+    if let Some(p) = &profile {
+        initial_event["profileName"] = json!(p.name);
+    }
+
     let runtime = Arc::new(Runtime {
         cancelled: AtomicBool::new(false),
         process_id: AtomicU32::new(0),
+        detected_port: AtomicU32::new(0),
         finished: AtomicBool::new(false),
         done: Notify::new(),
-        port_info: json!({"taskId": id, "projectId": project.id, "projectName": project.display_name(),
-            "groupName": project.group_name, "title": title, "command": command, "note": note}),
+        port_info: json!({
+            "taskId": id,
+            "projectId": project.id,
+            "projectName": project.display_name(),
+            "groupName": project.group_name,
+            "title": title,
+            "command": command,
+            "note": note
+        }),
+        state_event: Mutex::new(initial_event.clone()),
     });
     active.insert(id.clone(), runtime.clone());
     let app = app.clone();
     let task_id = id.clone();
     tauri::async_runtime::spawn(async move {
-        let mut event = json!({"id": task_id, "projectId": project.id, "projectName": project.display_name(),
-            "title": title, "kind": if profile.is_some() { "package" } else { "shortcut" },
-            "status": "running", "command": command, "startedAt": now(), "runAlias": note});
-        if let Some(p) = &profile {
-            event["profileName"] = json!(p.name);
-        }
-        let _ = app.emit("task:update", &event);
+        let _ = app.emit("task:update", &initial_event);
         let result = run(
             &app,
             &task_id,
@@ -150,27 +178,32 @@ pub fn start(
             naming_rule,
         )
         .await;
-        match result {
-            Ok(path) => {
-                event["status"] = json!("success");
-                event["exitCode"] = json!(0);
-                if let Some(path) = path {
-                    event["outputPath"] = json!(path);
+        let final_event = {
+            let mut event = runtime.state_event.lock().unwrap();
+            match result {
+                Ok(outcome) => {
+                    event["status"] = json!("success");
+                    event["exitCode"] = json!(0);
+                    if let Some(outcome) = outcome {
+                        event["outputPath"] = json!(outcome.path);
+                        event["outputSize"] = json!(outcome.size);
+                    }
+                }
+                Err(error) => {
+                    event["status"] = json!(if runtime.cancelled.load(Ordering::SeqCst) {
+                        "cancelled"
+                    } else {
+                        "error"
+                    });
+                    event["errorMessage"] = json!(error);
                 }
             }
-            Err(error) => {
-                event["status"] = json!(if runtime.cancelled.load(Ordering::SeqCst) {
-                    "cancelled"
-                } else {
-                    "error"
-                });
-                event["errorMessage"] = json!(error);
-            }
-        }
-        event["endedAt"] = json!(now());
+            event["endedAt"] = json!(now());
+            event.clone()
+        };
         let state = app.state::<AppState>();
         state.tasks.ports.lock().unwrap().remove(&task_id);
-        let _ = app.emit("task:update", &event);
+        let _ = app.emit("task:update", &final_event);
         runtime.finished.store(true, Ordering::SeqCst);
         runtime.done.notify_waiters();
         state.tasks.active.lock().unwrap().remove(&task_id);
@@ -252,9 +285,10 @@ fn trim_log_batch(text: &mut String) -> bool {
 pub fn detect_port(text: &str) -> Option<u16> {
     static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         [
-            r"(?i)https?://(?:localhost|127\.0\.0\.1):(\d{2,5})",
+            r"(?i)https?://(?:\[::1\]|\[::\]|localhost|127\.0\.0\.1|0\.0\.0\.0|\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})",
             r"(?i)(?:listening|running|started|serving)\s+(?:on\s+)?(?:port\s+)?(\d{4,5})",
             r"(?i)port\s+(\d{4,5})",
+            r"(?:端口|监听)[：:\s]*(\d{4,5})",
         ]
         .iter()
         .map(|p| Regex::new(p).unwrap())
@@ -266,6 +300,32 @@ pub fn detect_port(text: &str) -> Option<u16> {
             .and_then(|m| m[1].parse::<u16>().ok())
             .filter(|p| *p >= 1024)
     })
+}
+
+fn record_detected_port(app: &AppHandle, id: &str, runtime: &Runtime, port: u16) {
+    let url = format!("http://localhost:{port}");
+    let mut info = runtime.port_info.clone();
+    info["port"] = json!(port);
+    info["url"] = json!(url);
+    app.state::<AppState>()
+        .tasks
+        .ports
+        .lock()
+        .unwrap()
+        .insert(id.to_owned(), info);
+
+    if runtime.detected_port.swap(port as u32, Ordering::SeqCst) != port as u32 {
+        let snapshot = {
+            let mut event = runtime.state_event.lock().unwrap();
+            if event["status"].as_str() != Some("running") {
+                return;
+            }
+            event["detectedPort"] = json!(port);
+            event["detectedUrl"] = json!(url);
+            event.clone()
+        };
+        let _ = app.emit("task:update", &snapshot);
+    }
 }
 
 async fn read_output<R: AsyncRead + Unpin>(
@@ -290,14 +350,17 @@ async fn read_output<R: AsyncRead + Unpin>(
                 pending.push_str(&text);
                 pending_truncated |= trim_log_batch(&mut pending);
                 if let Some(port) = detect_port(&tail) {
-                    let mut info = runtime.port_info.clone();
-                    info["port"] = json!(port); info["url"] = json!(format!("http://localhost:{port}"));
-                    app.state::<AppState>().tasks.ports.lock().unwrap().insert(id.clone(), info);
+                    record_detected_port(&app, &id, &runtime, port);
                 }
                 tail = tail.chars().rev().take(1024).collect::<String>().chars().rev().collect();
-                if count == 0 { emit_log(&app, &id, stream, pending, pending_truncated); return Ok(()); }
+                if count == 0 {
+                    emit_log(&app, &id, stream, pending, pending_truncated);
+                    return Ok(());
+                }
             }
-            _ = interval.tick() => { emit_log(&app, &id, stream, std::mem::take(&mut pending), std::mem::take(&mut pending_truncated)); }
+            _ = interval.tick() => {
+                emit_log(&app, &id, stream, std::mem::take(&mut pending), std::mem::take(&mut pending_truncated));
+            }
         }
     }
 }
@@ -373,6 +436,24 @@ async fn execute(
     Ok(())
 }
 
+fn resolve_effective_naming_rule(
+    app: &AppHandle,
+    profile: &Profile,
+    override_rule: Option<&str>,
+) -> String {
+    if let Some(explicit) = override_rule.map(str::trim).filter(|s| !s.is_empty()) {
+        return explicit.to_owned();
+    }
+    if profile.use_custom_naming_rule && !profile.naming_rule.trim().is_empty() {
+        return profile.naming_rule.trim().to_owned();
+    }
+    app.state::<AppState>()
+        .settings
+        .lock()
+        .map(|store| store.settings().global_naming_rule)
+        .unwrap_or_else(|_| DEFAULT_NAMING_RULE.to_owned())
+}
+
 async fn run(
     app: &AppHandle,
     id: &str,
@@ -381,11 +462,11 @@ async fn run(
     command: &str,
     profile: Option<Profile>,
     naming_rule: Option<String>,
-) -> AppResult<Option<String>> {
+) -> AppResult<Option<PackageOutcome>> {
     let mut env = HashMap::new();
     if let Some(profile) = &profile {
         system_log(app, id, &format!("使用发布方案: {}", profile.name));
-        if !profile.env_file_name.is_empty() {
+        if !profile.env_file_name.trim().is_empty() {
             system_log(
                 app,
                 id,
@@ -393,6 +474,8 @@ async fn run(
             );
             let path = config_path(project, &profile.env_file_name, "env")?;
             env = parse_env(&fs::read_to_string(path).map_err(|e| e.to_string())?);
+        } else {
+            system_log(app, id, "未额外指定 .env 覆盖，沿用项目构建命令默认环境机制");
         }
     }
     execute(app, id, runtime, project, command, env).await?;
@@ -409,21 +492,39 @@ async fn run(
         }
         sleep(Duration::from_millis(200)).await;
     }
+    let effective_rule = resolve_effective_naming_rule(app, &profile, naming_rule.as_deref());
     let target = Path::new(&project.root_path)
         .join(&profile.release_dir)
         .join(format!(
             "{}.zip",
-            archive_name(project, &profile, naming_rule.as_deref())
+            archive_name(project, &profile, Some(&effective_rule))
         ));
     system_log(app, id, &format!("压缩目录: {}", source.display()));
     let zip_runtime = runtime.clone();
     let zip_target = target.clone();
-    let count = tauri::async_runtime::spawn_blocking(move || {
-        zip_directory(&source, &zip_target, &zip_runtime)
+    let exclude_sourcemaps = profile.exclude_sourcemaps;
+    let progress_app = app.clone();
+    let progress_task_id = id.to_owned();
+    let (size, skipped_maps) = tauri::async_runtime::spawn_blocking(move || {
+        zip_directory_with_options(
+            &source,
+            &zip_target,
+            &zip_runtime,
+            exclude_sourcemaps,
+            Some(&(progress_app, progress_task_id)),
+        )
     })
     .await
     .map_err(|e| e.to_string())??;
-    system_log(app, id, &format!("压缩完成，共 {count} 字节"));
+    if skipped_maps > 0 {
+        system_log(
+            app,
+            id,
+            &format!("压缩完成，共 {size} 字节（已过滤 {skipped_maps} 个 .map 文件）"),
+        );
+    } else {
+        system_log(app, id, &format!("压缩完成，共 {size} 字节"));
+    }
     let path = target.to_string_lossy().into_owned();
     {
         // Merge with the latest record, so finishing a build cannot overwrite edits.
@@ -462,7 +563,7 @@ async fn run(
             .show();
         let _ = app.opener().reveal_item_in_dir(&target);
     }
-    Ok(Some(path))
+    Ok(Some(PackageOutcome { path, size }))
 }
 
 pub fn archive_name(project: &Project, profile: &Profile, override_rule: Option<&str>) -> String {
@@ -501,7 +602,29 @@ pub fn archive_name(project: &Project, profile: &Profile, override_rule: Option<
         .into_owned()
 }
 
+fn should_skip_archive_entry(name: &str, exclude_sourcemaps: bool) -> (bool, bool) {
+    let file_name = name.rsplit('/').next().unwrap_or(name);
+    if file_name.eq_ignore_ascii_case(".DS_Store") || file_name.eq_ignore_ascii_case("Thumbs.db") {
+        return (true, false);
+    }
+    if exclude_sourcemaps && file_name.to_ascii_lowercase().ends_with(".map") {
+        return (true, true);
+    }
+    (false, false)
+}
+
+#[cfg(test)]
 fn zip_directory(source: &Path, target: &Path, runtime: &Runtime) -> AppResult<u64> {
+    zip_directory_with_options(source, target, runtime, false, None).map(|(size, _)| size)
+}
+
+fn zip_directory_with_options(
+    source: &Path,
+    target: &Path,
+    runtime: &Runtime,
+    exclude_sourcemaps: bool,
+    progress_sink: Option<&(AppHandle, String)>,
+) -> AppResult<(u64, usize)> {
     runtime.check()?;
     let source = fs::canonicalize(source).map_err(|e| e.to_string())?;
     let parent = target.parent().ok_or("导出目录无效")?;
@@ -513,16 +636,9 @@ fn zip_directory(source: &Path, target: &Path, runtime: &Runtime) -> AppResult<u
     let target = parent.join(target.file_name().ok_or("压缩包名称无效")?);
     let partial = PathBuf::from(format!("{}.{}.partial", target.display(), new_id()));
     let result = (|| {
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&partial)
-            .map_err(|e| e.to_string())?;
-        let mut archive = ZipWriter::new(file);
-        let options = SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Deflated)
-            .compression_level(Some(9));
-        let mut buffer = [0; 64 * 1024];
+        let mut entries = Vec::new();
+        let mut total_files = 0_usize;
+        let mut skipped_maps = 0_usize;
         for entry in walkdir::WalkDir::new(&source).follow_links(false) {
             runtime.check()?;
             let entry = entry.map_err(|e| e.to_string())?;
@@ -537,6 +653,34 @@ fn zip_directory(source: &Path, target: &Path, runtime: &Runtime) -> AppResult<u
             if entry.file_type().is_symlink() {
                 return Err(format!("压缩源包含符号链接: {name}"));
             }
+            if entry.file_type().is_file() {
+                let (skip, is_map) = should_skip_archive_entry(&name, exclude_sourcemaps);
+                if skip {
+                    if is_map {
+                        skipped_maps += 1;
+                    }
+                    continue;
+                }
+                total_files += 1;
+            }
+            entries.push((entry, name));
+        }
+
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)
+            .map_err(|e| e.to_string())?;
+        let mut archive = ZipWriter::new(file);
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .compression_level(Some(6));
+        let mut buffer = [0; 64 * 1024];
+        let mut processed_files = 0_usize;
+        let mut last_progress = std::time::Instant::now();
+
+        for (entry, name) in entries {
+            runtime.check()?;
             if entry.file_type().is_dir() {
                 archive
                     .add_directory(format!("{name}/"), options)
@@ -556,6 +700,21 @@ fn zip_directory(source: &Path, target: &Path, runtime: &Runtime) -> AppResult<u
                         .write_all(&buffer[..count])
                         .map_err(|e| e.to_string())?;
                 }
+                processed_files += 1;
+                if let Some((app, task_id)) = progress_sink {
+                    if total_files >= 50
+                        && processed_files < total_files
+                        && last_progress.elapsed() >= Duration::from_millis(600)
+                    {
+                        let percent = (processed_files * 100) / total_files.max(1);
+                        system_log(
+                            app,
+                            task_id,
+                            &format!("正在压缩产物... {percent}% ({processed_files}/{total_files} 个文件)"),
+                        );
+                        last_progress = std::time::Instant::now();
+                    }
+                }
             }
         }
         let output = archive.finish().map_err(|e| e.to_string())?;
@@ -564,7 +723,7 @@ fn zip_directory(source: &Path, target: &Path, runtime: &Runtime) -> AppResult<u
         drop(output);
         runtime.check()?;
         fs::rename(&partial, &target).map_err(|e| e.to_string())?;
-        Ok(size)
+        Ok((size, skipped_maps))
     })();
     if result.is_err() {
         let _ = fs::remove_file(&partial);
@@ -575,6 +734,19 @@ fn zip_directory(source: &Path, target: &Path, runtime: &Runtime) -> AppResult<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dummy_runtime() -> Runtime {
+        Runtime {
+            cancelled: AtomicBool::new(false),
+            process_id: AtomicU32::new(0),
+            detected_port: AtomicU32::new(0),
+            finished: AtomicBool::new(false),
+            done: Notify::new(),
+            port_info: Value::Null,
+            state_event: Mutex::new(Value::Null),
+        }
+    }
+
     #[test]
     fn burst_logs_are_bounded_before_crossing_ipc() {
         let mut text = (0..10000)
@@ -589,35 +761,55 @@ mod tests {
         assert!(long_line.len() <= 64 * 1024);
         assert!(long_line.is_char_boundary(0));
     }
+
     #[test]
-    fn detects_supported_servers_and_rejects_invalid_ports() {
+    fn detects_supported_servers_ipv6_lan_and_rejects_invalid_ports() {
         assert_eq!(detect_port("Local: http://localhost:5173/"), Some(5173));
+        assert_eq!(detect_port("Local: http://[::1]:5174/"), Some(5174));
+        assert_eq!(detect_port("Network: http://192.168.1.25:8080/"), Some(8080));
         assert_eq!(detect_port("listening on port 3000"), Some(3000));
+        assert_eq!(detect_port("服务已启动，监听端口: 4173"), Some(4173));
         assert_eq!(detect_port("http://localhost:99999"), None);
         assert_eq!(detect_port("http://localhost:80"), None);
     }
+
     #[test]
-    fn zip_rejects_overlap_and_removes_cancelled_output() {
+    fn zip_rejects_overlap_filters_sourcemaps_and_removes_cancelled_output() {
         let root = std::env::temp_dir().join(format!("easy-build-{}", new_id()));
         fs::create_dir_all(root.join("dist")).unwrap();
         fs::write(root.join("dist/index.html"), "hello 中文").unwrap();
-        let runtime = Runtime {
-            cancelled: AtomicBool::new(false),
-            process_id: AtomicU32::new(0),
-            finished: AtomicBool::new(false),
-            done: Notify::new(),
-            port_info: Value::Null,
-        };
+        fs::write(root.join("dist/app.js.map"), "sourcemap").unwrap();
+        let runtime = dummy_runtime();
         assert!(zip_directory(
             &root.join("dist"),
             &root.join("dist/out/test.zip"),
             &runtime
         )
         .is_err());
+
         let target = root.join("releases/test.zip");
         assert!(zip_directory(&root.join("dist"), &target, &runtime).is_ok());
         let archive = zip::ZipArchive::new(fs::File::open(&target).unwrap()).unwrap();
         assert!(archive.file_names().any(|name| name == "index.html"));
+        assert!(archive.file_names().any(|name| name == "app.js.map"));
+        drop(archive);
+
+        let filtered_target = root.join("releases/no-map.zip");
+        let (_, skipped) = zip_directory_with_options(
+            &root.join("dist"),
+            &filtered_target,
+            &runtime,
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(skipped, 1);
+        let filtered_archive =
+            zip::ZipArchive::new(fs::File::open(&filtered_target).unwrap()).unwrap();
+        assert!(filtered_archive.file_names().any(|name| name == "index.html"));
+        assert!(!filtered_archive.file_names().any(|name| name == "app.js.map"));
+        drop(filtered_archive);
+
         runtime.cancelled.store(true, Ordering::SeqCst);
         assert!(zip_directory(
             &root.join("dist"),
@@ -626,7 +818,6 @@ mod tests {
         )
         .is_err());
         assert!(!root.join("releases/cancelled.zip").exists());
-        drop(archive);
         fs::remove_dir_all(root).unwrap();
     }
 }

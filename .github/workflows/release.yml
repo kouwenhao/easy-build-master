@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run pre-release checks
+        run: |
+          npm run check
+          npm run test:logs
+          npm run test:rust
+
+      - name: Prepare optional Tauri updater config
+        id: updater
+        shell: pwsh
+        env:
+          TAURI_PUBKEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:TAURI_PUBKEY)) {
+            $repo = "${{ github.repository }}"
+            $cfg = @{
+              bundle = @{ createUpdaterArtifacts = $true }
+              plugins = @{
+                updater = @{
+                  pubkey = $env:TAURI_PUBKEY.Trim()
+                  endpoints = @("https://github.com/$repo/releases/latest/download/latest.json")
+                }
+              }
+            } | ConvertTo-Json -Depth 6
+            Set-Content -Path "src-tauri/tauri.updater.release.json" -Value $cfg -Encoding UTF8
+            "args=--bundles nsis --config src-tauri/tauri.updater.release.json" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "args=--bundles nsis" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Build and publish Tauri release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: 'Front-End Deploy Master ${{ github.ref_name }}'
+          releaseBody: 'Automated Windows x64 NSIS release build.'
+          releaseDraft: true
+          prerelease: false
+          args: ${{ steps.updater.outputs.args }}

@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import { oneDark } from '@codemirror/theme-one-dark';
-import { EditorView, keymap } from '@codemirror/view';
-import type { Command } from '@codemirror/view';
+import type { EditorView } from '@codemirror/view';
 import { StreamLanguage } from '@codemirror/language';
 
 import type { EnvFileSummary } from '../../shared/types';
+import { useDocumentDarkTheme } from '../hooks/useTheme';
+import {
+  cmBaseTheme,
+  createLineCommentKeymap,
+  formatFileSize,
+  formatUpdatedAt,
+  type NoticeTone,
+} from './codeEditorShared';
 import { Icon } from './Icon';
 
 interface EnvEditorProps {
@@ -15,48 +22,19 @@ interface EnvEditorProps {
   onFilesChange?: (files: EnvFileSummary[]) => void;
 }
 
-type NoticeTone = 'info' | 'success' | 'error';
-
 function formatErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : '环境文件操作失败';
-}
-
-function formatUpdatedAt(value?: string) {
-  if (!value) {
-    return '--';
-  }
-
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).format(new Date(value));
-}
-
-function formatEnvSize(size?: number) {
-  if (!size) {
-    return '0 B';
-  }
-
-  if (size < 1024) {
-    return `${size} B`;
-  }
-
-  return `${(size / 1024).toFixed(1)} KB`;
 }
 
 function isValidEnvFileName(value: string) {
   return /^\.env(?:\..+)?$/.test(value);
 }
 
-/** 简单的 .env 语法高亮 */
 const envLanguage = StreamLanguage.define({
   token(stream) {
-    if (stream.match(/^#.*/)) return 'lineComment';
-    if (stream.match(/^[A-Z_][A-Z0-9_]*/)) return 'variableName';
+    if (stream.sol() && stream.match(/^\s*#.*/)) return 'lineComment';
+    if (stream.match(/\s+#.*/)) return 'lineComment';
+    if (stream.match(/^[A-Za-z_][A-Za-z0-9_.-]*/)) return 'variableName';
     if (stream.match(/^=/)) return 'operator';
     if (stream.match(/^(?:true|false)/i)) return 'bool';
     if (stream.match(/^\d+/)) return 'number';
@@ -67,67 +45,7 @@ const envLanguage = StreamLanguage.define({
   },
 });
 
-/** Ctrl+/ 切换 # 注释 */
-const toggleEnvComment: Command = ({ state, dispatch }) => {
-  const { selection } = state;
-  const changes: Array<{ from: number; to: number; insert: string }> = [];
-  let allCommented = true;
-
-  const lineSet = new Set<number>();
-  for (const range of selection.ranges) {
-    const startLine = state.doc.lineAt(range.from).number;
-    const endLine = state.doc.lineAt(range.to).number;
-    for (let i = startLine; i <= endLine; i++) lineSet.add(i);
-  }
-
-  const lines = Array.from(lineSet).sort((a, b) => a - b);
-  const meaningful = lines.filter((n) => state.doc.line(n).text.trim().length > 0);
-
-  for (const n of meaningful) {
-    if (!/^\s*#/.test(state.doc.line(n).text)) {
-      allCommented = false;
-      break;
-    }
-  }
-
-  for (const n of lines) {
-    const line = state.doc.line(n);
-    if (line.text.trim().length === 0) continue;
-
-    if (allCommented) {
-      const match = line.text.match(/^(\s*)# ?/);
-      if (match) {
-        changes.push({ from: line.from, to: line.from + match[0].length, insert: match[1] });
-      }
-    } else {
-      const indent = line.text.match(/^\s*/)?.[0] ?? '';
-      changes.push({ from: line.from + indent.length, to: line.from + indent.length, insert: '# ' });
-    }
-  }
-
-  if (changes.length === 0) return false;
-  dispatch(state.update({ changes }));
-  return true;
-};
-
-const envCommentKeymap = keymap.of([{ key: 'Mod-/', run: toggleEnvComment }]);
-
-const cmBaseTheme = EditorView.theme({
-  '&': {
-    minHeight: '300px',
-    maxHeight: '500px',
-    borderRadius: '18px',
-    border: '1px solid var(--border)',
-    fontSize: '13px',
-  },
-  '.cm-scroller': {
-    fontFamily: 'ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace',
-  },
-  '&.cm-focused': {
-    outline: 'none',
-    borderColor: 'var(--accent-border)',
-  },
-});
+const envCommentKeymap = createLineCommentKeymap('#');
 
 export function EnvEditor({
   projectId,
@@ -135,6 +53,7 @@ export function EnvEditor({
   preferredFileName = null,
   onFilesChange,
 }: EnvEditorProps) {
+  const isDark = useDocumentDarkTheme();
   const createInputRef = useRef<HTMLInputElement>(null);
   const editorViewRef = useRef<EditorView | null>(null);
   const [isSectionExpanded, setIsSectionExpanded] = useState(true);
@@ -166,7 +85,6 @@ export function EnvEditor({
 
   const loadEnvContent = async (fileName: string) => {
     setIsLoadingContent(true);
-
     try {
       const envFile = await window.deployMaster.readEnvFile(projectId, fileName);
       setSelectedFileName(envFile.fileName);
@@ -179,9 +97,8 @@ export function EnvEditor({
     }
   };
 
-  const loadEnvFiles = async (preferredFileName?: string | null) => {
+  const loadEnvFiles = async (targetPreferred?: string | null) => {
     setIsLoadingList(true);
-
     try {
       const files = await window.deployMaster.listEnvFiles(projectId);
       setEnvFiles(files);
@@ -195,8 +112,8 @@ export function EnvEditor({
       }
 
       const nextFileName =
-        preferredFileName && files.some((file) => file.fileName === preferredFileName)
-          ? preferredFileName
+        targetPreferred && files.some((file) => file.fileName === targetPreferred)
+          ? targetPreferred
           : selectedFileName && files.some((file) => file.fileName === selectedFileName)
             ? selectedFileName
             : files[0].fileName;
@@ -211,49 +128,50 @@ export function EnvEditor({
     }
   };
 
-  useEffect(() => {
-    if (!isOpen || !isSectionExpanded) {
-      return;
+  const handleSave = async () => {
+    if (!selectedFileName) return;
+    setBusyAction('save');
+    try {
+      const savedFile = await window.deployMaster.saveEnvFile(
+        projectId,
+        selectedFileName,
+        editorContent,
+      );
+      setSavedContent(editorContent);
+      setEnvFiles((current) =>
+        current.map((file) => (file.fileName === savedFile.fileName ? savedFile : file)),
+      );
+      showNotice('success', `${selectedFileName} 已保存`);
+    } catch (error) {
+      showNotice('error', formatErrorMessage(error));
+    } finally {
+      setBusyAction(null);
     }
+  };
 
+  useEffect(() => {
+    if (!isOpen || !isSectionExpanded) return;
     void loadEnvFiles(preferredFileName);
   }, [isOpen, isSectionExpanded, onFilesChange, preferredFileName, projectId]);
 
   useEffect(() => {
-    if (!isOpen || !isSectionExpanded) {
-      return;
-    }
-
+    if (!isOpen || !isSectionExpanded) return;
     const handleWindowKeyDown = (event: globalThis.KeyboardEvent) => {
-      const isSaveShortcut =
-        (event.ctrlKey || event.metaKey) && (event.key === 's' || event.key === 'S');
-
-      if (!isSaveShortcut) {
+      if (!(event.ctrlKey || event.metaKey) || (event.key !== 's' && event.key !== 'S')) {
         return;
       }
-
-      if (!editorViewRef.current?.hasFocus) {
-        return;
-      }
-
+      if (!editorViewRef.current?.hasFocus) return;
       event.preventDefault();
-
       if (selectedFileName && busyAction !== 'save') {
         void handleSave();
       }
     };
-
     window.addEventListener('keydown', handleWindowKeyDown, true);
-    return () => {
-      window.removeEventListener('keydown', handleWindowKeyDown, true);
-    };
+    return () => window.removeEventListener('keydown', handleWindowKeyDown, true);
   }, [busyAction, isOpen, isSectionExpanded, selectedFileName, editorContent]);
 
   useEffect(() => {
-    if (!isCreateDialogOpen) {
-      return;
-    }
-
+    if (!isCreateDialogOpen) return;
     window.requestAnimationFrame(() => {
       createInputRef.current?.focus();
       createInputRef.current?.select();
@@ -261,48 +179,26 @@ export function EnvEditor({
   }, [isCreateDialogOpen]);
 
   const handleSelectFile = async (fileName: string) => {
-    if (fileName === selectedFileName) {
-      return;
-    }
-
-    if (isDirty && !window.confirm('当前 .env 内容尚未保存，确定切换文件吗？')) {
-      return;
-    }
-
+    if (fileName === selectedFileName) return;
+    if (isDirty && !window.confirm('当前 .env 内容尚未保存，确定切换文件吗？')) return;
     await loadEnvContent(fileName);
-  };
-
-  const openCreateDialog = () => {
-    setCreateFileName('.env');
-    setIsCreateDialogOpen(true);
-  };
-
-  const closeCreateDialog = () => {
-    if (busyAction === 'create') {
-      return;
-    }
-
-    setIsCreateDialogOpen(false);
   };
 
   const handleCreateEnvFile = async () => {
     const normalizedFileName = createFileName.trim();
-
     if (!isValidEnvFileName(normalizedFileName)) {
       showNotice('error', '文件名需为 .env 或 .env.xxx 格式');
       return;
     }
-
     const existingFile = envFiles.find((file) => file.fileName === normalizedFileName);
-
     if (existingFile) {
       await handleSelectFile(existingFile.fileName);
+      setIsCreateDialogOpen(false);
       showNotice('info', `已切换到现有 ${existingFile.fileName}`);
       return;
     }
 
     setBusyAction('create');
-
     try {
       await window.deployMaster.saveEnvFile(projectId, normalizedFileName, '');
       await loadEnvFiles(normalizedFileName);
@@ -321,19 +217,14 @@ export function EnvEditor({
       isDeletingSelected && isDirty
         ? `当前文件 ${fileName} 有未保存内容，删除后无法恢复，确定继续吗？`
         : `确认删除环境文件 ${fileName} 吗？`;
-
-    if (!window.confirm(confirmMessage)) {
-      return;
-    }
+    if (!window.confirm(confirmMessage)) return;
 
     setDeletingFileName(fileName);
-
     try {
       await window.deployMaster.deleteEnvFile(projectId, fileName);
-      const nextPreferredFileName = preferredFileName === fileName ? null : preferredFileName;
-      const nextSelectedFileName = selectedFileName === fileName ? null : selectedFileName;
-
-      await loadEnvFiles(nextPreferredFileName || nextSelectedFileName);
+      const nextPreferred = preferredFileName === fileName ? null : preferredFileName;
+      const nextSelected = selectedFileName === fileName ? null : selectedFileName;
+      await loadEnvFiles(nextPreferred || nextSelected);
       showNotice('success', `${fileName} 已删除`);
     } catch (error) {
       showNotice('error', formatErrorMessage(error));
@@ -342,45 +233,18 @@ export function EnvEditor({
     }
   };
 
-  const handleSave = async () => {
-    if (!selectedFileName) {
-      return;
-    }
-
-    setBusyAction('save');
-
-    try {
-      const savedFile = await window.deployMaster.saveEnvFile(
-        projectId,
-        selectedFileName,
-        editorContent,
-      );
-
-      setSavedContent(editorContent);
-      setEnvFiles((current) =>
-        current.map((file) => (file.fileName === savedFile.fileName ? savedFile : file)),
-      );
-      showNotice('success', `${selectedFileName} 已保存`);
-    } catch (error) {
-      showNotice('error', formatErrorMessage(error));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
   const handleEditorChange = useCallback((value: string) => {
     setEditorContent(value);
   }, []);
-
-  const isDark =
-    typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
 
   return (
     <section className="surface-subpanel relative mt-4 rounded-[20px] p-3.5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-primary-ui text-sm font-medium">环境变量</p>
-          <p className="text-muted-ui mt-1 text-xs">读取并编辑项目根目录下的 `.env*` 文件</p>
+          <p className="text-muted-ui mt-1 text-xs">
+            读取并编辑项目根目录下的 `.env*` 文件（支持 Ctrl+/ 注释、Ctrl+S 保存）
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {notice ? (
@@ -408,39 +272,33 @@ export function EnvEditor({
           <button
             type="button"
             onClick={() => setIsFileEditMode((current) => !current)}
-            title={isFileEditMode ? '完成编辑环境文件' : '编辑环境文件'}
+            title={isFileEditMode ? '完成编辑环境文件' : '管理环境文件'}
             aria-label={isFileEditMode ? '完成编辑环境文件' : '编辑环境文件'}
             className="btn-ghost inline-flex h-9 w-9 items-center justify-center rounded-full"
           >
-            <Icon
-              name={isFileEditMode ? 'success' : 'edit'}
-              className="text-[15px]"
-            />
+            <Icon name={isFileEditMode ? 'success' : 'edit'} className="text-[15px]" />
           </button>
           <button
             type="button"
-            onClick={openCreateDialog}
+            onClick={() => {
+              setCreateFileName('.env');
+              setIsCreateDialogOpen(true);
+            }}
             title={busyAction === 'create' ? '正在创建环境文件' : '新建环境文件'}
             aria-label={busyAction === 'create' ? '正在创建环境文件' : '新建环境文件'}
             className="btn-ghost inline-flex h-9 w-9 items-center justify-center rounded-full"
           >
-            <Icon
-              name={busyAction === 'create' ? 'time-task' : 'add'}
-              className="text-[15px]"
-            />
+            <Icon name={busyAction === 'create' ? 'time-task' : 'add'} className="text-[15px]" />
           </button>
           <button
             type="button"
-            onClick={handleSave}
+            onClick={() => void handleSave()}
             title={busyAction === 'save' ? '正在保存 .env' : '保存 .env'}
             aria-label={busyAction === 'save' ? '正在保存 .env' : '保存 .env'}
             disabled={!isDirty || !selectedFileName || !isSectionExpanded}
             className="btn-accent inline-flex h-9 w-9 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <Icon
-              name={busyAction === 'save' ? 'time-task' : 'save'}
-              className="text-[15px]"
-            />
+            <Icon name={busyAction === 'save' ? 'time-task' : 'save'} className="text-[15px]" />
           </button>
           <button
             type="button"
@@ -457,8 +315,8 @@ export function EnvEditor({
       <div
         className={`grid overflow-hidden transition-[grid-template-rows,opacity,margin] duration-200 ease-out ${
           isSectionExpanded
-            ? 'grid-rows-[1fr] opacity-100 mt-3'
-            : 'grid-rows-[0fr] opacity-0 mt-0 pointer-events-none'
+            ? 'mt-3 grid-rows-[1fr] opacity-100'
+            : 'pointer-events-none mt-0 grid-rows-[0fr] opacity-0'
         }`}
       >
         <div className="overflow-hidden">
@@ -482,11 +340,11 @@ export function EnvEditor({
                       <button
                         type="button"
                         onClick={() => void handleSelectFile(file.fileName)}
-                        className="block min-w-0 w-full text-left"
+                        className="block w-full min-w-0 text-left"
                       >
                         <p className="text-primary-ui truncate text-sm font-medium">{file.fileName}</p>
                         <p className="text-faint-ui mt-1 text-[11px]">
-                          {formatEnvSize(file.size)} · {formatUpdatedAt(file.updatedAt)}
+                          {formatFileSize(file.size)} · {formatUpdatedAt(file.updatedAt)}
                         </p>
                       </button>
                       {isFileEditMode ? (
@@ -512,7 +370,7 @@ export function EnvEditor({
                   ))
                 ) : (
                   <div className="px-3 py-3 text-sm text-[var(--text-muted)]">
-                    当前项目还没有 `.env` 文件。可以直接创建默认 `.env`。
+                    当前项目还没有 `.env` 文件。可点击右上角 `+` 创建。
                   </div>
                 )}
               </div>
@@ -526,7 +384,7 @@ export function EnvEditor({
                   </p>
                   <p className="text-muted-ui mt-1 text-xs">
                     {selectedEnvFile
-                      ? `${formatEnvSize(selectedEnvFile.size)} · 最近修改 ${formatUpdatedAt(selectedEnvFile.updatedAt)}`
+                      ? `${formatFileSize(selectedEnvFile.size)} · 最近修改 ${formatUpdatedAt(selectedEnvFile.updatedAt)}`
                       : '选择左侧文件后即可编辑'}
                   </p>
                 </div>
@@ -561,7 +419,7 @@ export function EnvEditor({
                   onChange={(event) => setEditorContent(event.target.value)}
                   disabled={true}
                   spellCheck={false}
-                  className="ui-input mt-3 min-h-[300px] w-full resize-y rounded-[18px] px-4 py-3 font-mono text-[13px] leading-6 outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                  className="ui-input mt-3 min-h-[280px] w-full resize-y rounded-[18px] px-4 py-3 font-mono text-[13px] leading-6 outline-none disabled:cursor-not-allowed disabled:opacity-60"
                   placeholder="请先在左侧选择或创建 .env 文件"
                 />
               )}
@@ -576,6 +434,19 @@ export function EnvEditor({
             <p className="text-primary-ui text-sm font-semibold">新建环境文件</p>
             <p className="text-muted-ui mt-1 text-xs">请输入文件名，例如 `.env.staging`</p>
 
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {['.env', '.env.development', '.env.staging', '.env.production'].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setCreateFileName(preset)}
+                  className="badge-neutral rounded-full px-2.5 py-1 text-[11px] transition hover:border-[color:var(--accent-border)]"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+
             <input
               ref={createInputRef}
               value={createFileName}
@@ -585,10 +456,9 @@ export function EnvEditor({
                   event.preventDefault();
                   void handleCreateEnvFile();
                 }
-
                 if (event.key === 'Escape') {
                   event.preventDefault();
-                  closeCreateDialog();
+                  if (busyAction !== 'create') setIsCreateDialogOpen(false);
                 }
               }}
               className="ui-input mt-3 w-full rounded-xl px-3.5 py-2.5 text-sm outline-none"
@@ -598,7 +468,9 @@ export function EnvEditor({
             <div className="mt-3 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={closeCreateDialog}
+                onClick={() => {
+                  if (busyAction !== 'create') setIsCreateDialogOpen(false);
+                }}
                 className="btn-ghost rounded-full px-3 py-2 text-xs font-medium"
               >
                 取消
