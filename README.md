@@ -4,7 +4,7 @@ Windows 桌面端前端项目管理与发布工具。
 用于统一管理本地前端项目、执行快捷命令、编辑 `.env` 文件，并将构建产物一键压缩为 zip 发布包。
 
 **最新版本 v1.0.2** 采用 Tauri 2 + Rust，提供 Windows x64 安装包。
-前往 [GitHub 发行页](https://github.com/kouwenhao/easy-build-master/releases/tag/v1.0.2) 下载，或查看 [更新日志](./CHANGELOG.md)。
+可在 [GitHub 发行页](https://github.com/kouwenhao/easy-build-master/releases/tag/v1.0.2) 下载，或 [从 Gitee 直接下载安装包](https://gitee.com/baolongge/easy-build/releases/download/v1.0.2/Front-End%20Deploy%20Master_1.0.2_x64-setup.exe)。版本变更见 [更新日志](./CHANGELOG.md)。
 
 ![应用总览](./docs/images/overview.png)
 
