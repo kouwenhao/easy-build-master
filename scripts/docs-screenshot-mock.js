@@ -1,4 +1,4 @@
-const { contextBridge } = require('electron');
+(() => {
 
 const sampleProjects = [
   {
@@ -164,6 +164,25 @@ const systemStats = {
   timestamp: '2026-04-07T13:30:45.000Z',
 };
 
+for (const project of sampleProjects) {
+  project.groupName = '';
+  project.platformLabel = '';
+  project.editorId = 'vscode';
+  project.editorCommand = 'code';
+  project.activeProfileId = `${project.id}-production`;
+  project.publishProfiles = [{
+    id: project.activeProfileId,
+    name: '正式',
+    buildCommand: project.buildCommand,
+    distDir: project.distDir,
+    releaseDir: project.releaseDir,
+    envFileName: '',
+    namingRule: '{displayName}_{profile}_{datetime}',
+    lastPackagedAt: project.lastPackagedAt,
+    lastPackagePath: project.lastPackagePath,
+  }];
+}
+
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -173,12 +192,20 @@ function getEnvSummaries(projectId) {
 
   return Object.keys(envFiles).map((fileName, index) => ({
     fileName,
-    size: Buffer.byteLength(envFiles[fileName] || '', 'utf8'),
+    size: new TextEncoder().encode(envFiles[fileName] || '').length,
     updatedAt: new Date(Date.UTC(2026, 3, 7, 10, 15 + index, 10)).toISOString(),
   }));
 }
 
-contextBridge.exposeInMainWorld('deployMaster', {
+window.deployMaster = {
+  getAppVersion: async () => '1.0.2',
+  onAppQuitState: () => () => {},
+  onUpdateProgress: () => () => {},
+  checkForUpdates: async () => {},
+  installUpdate: async () => {},
+  listVueConfigFiles: async () => [],
+  openInEditor: async () => {},
+  deleteEnvFile: async () => {},
   listProjects: async () => clone(sampleProjects),
   addProject: async () => null,
   updateProject: async (project) => clone(project),
@@ -202,7 +229,7 @@ contextBridge.exposeInMainWorld('deployMaster', {
     envStore[projectId][fileName] = content;
     return {
       fileName,
-      size: Buffer.byteLength(content || '', 'utf8'),
+      size: new TextEncoder().encode(content || '').length,
       updatedAt: new Date().toISOString(),
     };
   },
@@ -210,6 +237,13 @@ contextBridge.exposeInMainWorld('deployMaster', {
   runShortcut: async () => ({ taskId: 'task-running-dev' }),
   packageProject: async () => ({ taskId: 'task-package-success' }),
   stopTask: async () => undefined,
+  scanPorts: async () => [
+    { protocol: 'TCP', address: '127.0.0.1', port: 5173, pid: 12864, processName: 'node.exe', processStartedAt: 'mock-dev', canStop: true, taskId: 'task-running-dev', taskTitle: '养老大屏展示端 · 开发' },
+    { protocol: 'TCP', address: '0.0.0.0', port: 8000, pid: 14520, processName: 'easy-build-master.exe', processStartedAt: 'mock-app', canStop: false, blockedReason: '当前应用及其运行环境' },
+    { protocol: 'UDP', address: '0.0.0.0', port: 5353, pid: 9040, processName: 'example.exe', processStartedAt: 'mock-external', canStop: true },
+  ],
+  stopPortProcess: async () => undefined,
+  openDevNavigation: async () => undefined,
   openPath: async () => undefined,
   onSystemStats: (listener) => {
     const timer = setTimeout(() => listener(clone(systemStats)), 40);
@@ -233,4 +267,5 @@ contextBridge.exposeInMainWorld('deployMaster', {
       timers.forEach((timer) => clearTimeout(timer));
     };
   },
-});
+};
+})();

@@ -13,6 +13,9 @@ Windows 桌面端前端项目管理与发布工具。
 - 支持项目别名、Build 命令、产物目录、导出目录配置
 - 快捷指令支持手动输入，也支持从 `package.json scripts` 导入
 - 应用内实时查看任务日志，并可停止运行中的命令
+- 控制台仅保留最近 500 行日志；后台任务输出不会触发当前日志视图刷新
+- 顶部端口管理图标可扫描 TCP / UDP 占用，按端口、PID、进程名搜索并结束占用进程
+- 顶部“开发服务导航”按钮可在默认浏览器打开 `http://localhost:8000/`，查看运行中的开发服务
 - 一键构建并导出发布 zip
 - 默认导出目录为 `dist-releases`
 - 压缩包命名格式：`项目别名或项目名_YYYY年MM月DD日_HH时mm分ss秒.zip`
@@ -42,17 +45,20 @@ Windows 桌面端前端项目管理与发布工具。
 
 ## 技术栈
 
-- Electron
+- Tauri 2 + Rust
 - React
 - Vite
 - TypeScript
 - Tailwind CSS
-- `archiver`
+- Rust `zip`
 
 ## 开发环境要求
 
 - Windows 10 / 11
-- Node.js 18+
+- Node.js 22.12+
+- Rust stable（MSVC 工具链）
+- Visual Studio C++ Build Tools 与 Windows SDK
+- Microsoft Edge WebView2 Runtime
 - 项目本身所需包管理器：`pnpm` / `npm` / `yarn`
 
 ## 本地调试运行
@@ -64,9 +70,10 @@ npm run dev
 
 说明：
 
-- 会同时启动 Vite 与 Electron
+- 会同时启动 Vite 与 Tauri 桌面应用
 - 修改前端界面文件通常可热更新
-- 修改 `electron/main.cjs`、`electron/preload.cjs` 后需要完整重启开发进程
+- 修改 `src-tauri/src/` 内的 Rust 文件后，Tauri 会重新编译并重启桌面应用
+- 如果项目内存在 `.tools/cargo` 工具链，启动脚本会优先使用它，不需要修改全局 PATH
 
 ## 生产构建
 
@@ -78,7 +85,7 @@ npm run dist:win
 默认安装包输出目录：
 
 ```text
-release-build/Front-End Deploy Master Setup 1.0.0.exe
+src-tauri/target/release/bundle/nsis/Front-End Deploy Master_1.0.2_x64-setup.exe
 ```
 
 ## 文档导航
@@ -104,7 +111,7 @@ npm run dist:win
 
 ## 数据存储
 
-项目配置会保存在 Electron `userData` 目录下的 `projects.json` 中，通常包括：
+项目配置保存在 `%APPDATA%/com.codex.frontenddeploymaster/projects.json` 中，通常包括：
 
 - 项目路径
 - 项目别名
@@ -118,20 +125,30 @@ npm run dist:win
 ```text
 docs/               图文文档与截图
 docs/images/        README / 教程截图
-electron/           Electron 主进程与 preload
+src-tauri/          Tauri 配置与 Rust 后端
+src/desktop.ts      前端桌面 API 适配层
+electron/           迁移前实现参考，不参与当前运行和安装包
 scripts/            文档截图生成脚本
 shared/             前后端共享类型
 src/                React 前端界面
-release-build/      Windows 安装包输出目录
+src-tauri/target/   Rust 编译产物与 Windows 安装包（忽略提交）
 ```
 
 ## 常见说明
 
-### 为什么修改主进程代码后需要重启？
+### 修改 Rust 后端后如何生效？
 
-因为 Electron 主进程和 `preload` 不会像 Vite 前端那样自动热替换，修改后需要重新执行 `npm run dev`。
+`npm run dev` 会监听 Rust 源码并重新编译、启动桌面应用。`npm run dev:renderer` 和 `npm run preview` 只提供前端服务，本地文件与命令执行功能需要 Tauri 桌面环境。
 
 ### 为什么默认导出目录是 `dist-releases`？
 
 如果压缩源目录是 `dist`，同时又把导出目录设置到 `dist` 内部，压缩输入与输出会发生重叠，容易造成压缩过程异常或卡住。  
 默认使用 `dist-releases` 可以稳定避免这个问题。
+
+## Electron 迁移说明
+
+首次运行会检查旧版 `%APPDATA%/Front-End Deploy Master`、`front-end-deploy-master` 和 `Easy Build Master` 下的 `projects.json`，验证后复制到新数据目录。新目录已有配置时不会覆盖，旧版数据始终保留。也可以继续使用配置导入、导出功能。
+
+旧版 Chromium localStorage 中的主题、编辑器列表、全局命名规则和运行别名历史不会自动迁移，需要在设置中重新配置。
+
+自动更新已接入 Tauri Updater，但旧版 electron-updater 的更新文件不能直接复用。发布者需要生成并保管签名密钥、配置公钥，再发布 Tauri 的 `latest.json` 和签名安装包。详见 [Tauri 迁移与发布](./docs/Tauri迁移.md)。

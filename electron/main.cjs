@@ -49,6 +49,8 @@ let latestSystemStats = null;
 let systemStatsInterval = null;
 let isQuittingAfterCleanup = false;
 let quitCleanupPromise = null;
+let pendingTaskLogs = [];
+let taskLogFlushTimer = null;
 
 try {
   gbkDecoder = new TextDecoder('gbk');
@@ -103,11 +105,44 @@ function createMainWindow() {
 }
 
 function emitTaskUpdate(payload) {
+  flushTaskLogs();
   mainWindow?.webContents.send('task:update', payload);
 }
 
+function flushTaskLogs() {
+  if (taskLogFlushTimer) {
+    clearTimeout(taskLogFlushTimer);
+    taskLogFlushTimer = null;
+  }
+
+  if (pendingTaskLogs.length === 0) {
+    return;
+  }
+
+  const logsToSend = pendingTaskLogs;
+  pendingTaskLogs = [];
+
+  for (const payload of logsToSend) {
+    mainWindow?.webContents.send('task:log', payload);
+  }
+}
+
 function emitTaskLog(payload) {
-  mainWindow?.webContents.send('task:log', payload);
+  const previousLog = pendingTaskLogs.at(-1);
+
+  if (
+    previousLog &&
+    previousLog.taskId === payload.taskId &&
+    previousLog.stream === payload.stream
+  ) {
+    previousLog.chunk += payload.chunk;
+  } else {
+    pendingTaskLogs.push({ ...payload });
+  }
+
+  if (!taskLogFlushTimer) {
+    taskLogFlushTimer = setTimeout(flushTaskLogs, 80);
+  }
 }
 
 function emitSystemStats(payload) {
@@ -1520,6 +1555,7 @@ async function runShortcutTask(taskId, project, shortcut, note) {
 
   emitTaskUpdate({
     ...createTaskState(project, taskId, title, 'shortcut', 'running', shortcut.command),
+    runAlias: note || undefined,
     startedAt,
   });
 
@@ -1530,6 +1566,7 @@ async function runShortcutTask(taskId, project, shortcut, note) {
       id: taskId,
       projectId: project.id,
       projectName: displayName,
+      runAlias: note || undefined,
       title,
       kind: 'shortcut',
       status: 'success',
@@ -1543,6 +1580,7 @@ async function runShortcutTask(taskId, project, shortcut, note) {
       id: taskId,
       projectId: project.id,
       projectName: displayName,
+      runAlias: note || undefined,
       title,
       kind: 'shortcut',
       status: error instanceof TaskCancelledError ? 'cancelled' : 'error',
@@ -1993,6 +2031,16 @@ function registerIpcHandlers() {
 
   ipcMain.handle('tasks:stop', async (_event, taskId) => {
     await stopTask(taskId);
+  });
+
+  for (const channel of ['ports:list', 'ports:stop']) {
+    ipcMain.handle(channel, async () => {
+      throw new Error('端口管理需要使用 Tauri 版本');
+    });
+  }
+
+  ipcMain.handle('shell:open-dev-navigation', async () => {
+    await shell.openExternal(`http://localhost:${NAV_SERVER_PORT}/`);
   });
 
   ipcMain.handle('shell:open-path', async (_event, targetPath) => {

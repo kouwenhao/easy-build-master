@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Easy Build · 开发服务导航</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI Variable", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    background: linear-gradient(180deg, #f0f5ff 0%, #e4ecf7 100%);
+    color: #1e293b;
+    min-height: 100vh;
+    padding: 40px 24px;
+  }
+  .container { max-width: 720px; margin: 0 auto; }
+  .header { text-align: center; margin-bottom: 40px; }
+  .header h1 {
+    font-size: 24px; font-weight: 700; letter-spacing: 0.04em;
+    background: linear-gradient(135deg, #0284c7, #0d9488);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
+  .header p { color: #64748b; font-size: 13px; margin-top: 8px; }
+  .status-bar {
+    display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-bottom: 32px;
+  }
+  .status-badge {
+    background: rgba(255,255,255,0.85); border: 1px solid rgba(15,23,42,0.08);
+    border-radius: 999px; padding: 6px 16px; font-size: 12px; color: #64748b;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+  }
+  .status-badge strong { color: #1e293b; }
+  .cards { display: flex; flex-direction: column; gap: 16px; }
+  .card {
+    background: rgba(255,255,255,0.88); border: 1px solid rgba(15,23,42,0.07);
+    border-radius: 16px; padding: 20px 24px;
+    transition: all 0.2s ease;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.04);
+  }
+  .card:hover {
+    background: rgba(255,255,255,0.96); border-color: rgba(14,165,233,0.25);
+    transform: translateY(-1px); box-shadow: 0 6px 24px rgba(0,0,0,0.07);
+  }
+  .card-info { min-width: 0; flex: 1; }
+  .card-title { font-size: 15px; font-weight: 600; color: #0f172a; }
+  .card-subtitle { font-size: 12px; color: #94a3b8; margin-top: 4px; }
+  .card-note {
+    font-size: 12px; color: #0ea5e9; margin-top: 6px;
+    background: rgba(14,165,233,0.08); border-radius: 6px; padding: 3px 10px;
+    display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-weight: 500;
+  }
+  .card-port {
+    display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex-shrink: 0;
+  }
+  .port-badge {
+    background: rgba(14,165,233,0.1); color: #0284c7; border-radius: 8px;
+    padding: 4px 12px; font-size: 13px; font-weight: 600;
+    font-family: "Cascadia Code", "JetBrains Mono", monospace;
+  }
+  .visit-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: linear-gradient(135deg, #0284c7, #0d9488);
+    color: #fff; border: none; border-radius: 10px;
+    padding: 8px 20px; font-size: 13px; font-weight: 600;
+    cursor: pointer; text-decoration: none; white-space: nowrap;
+    transition: all 0.15s ease;
+  }
+  .visit-btn:hover { filter: brightness(1.1); transform: scale(1.03); }
+  .visit-btn.secondary {
+    background: rgba(15,23,42,0.06); color: #475569; padding: 5px 14px; font-size: 11px; font-weight: 500;
+  }
+  .visit-btn.secondary:hover { background: rgba(15,23,42,0.1); }
+  .empty-state {
+    text-align: center; padding: 60px 20px;
+    color: #94a3b8;
+  }
+  .empty-state .icon { font-size: 48px; margin-bottom: 16px; opacity: 0.5; }
+  .empty-state p { font-size: 14px; line-height: 1.8; }
+  .auto-refresh {
+    text-align: center; margin-top: 32px;
+    font-size: 11px; color: #94a3b8;
+  }
+  .pulse { display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+    background: #22c55e; margin-right: 6px; animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>EASY BUILD MASTER</h1>
+    <p>开发服务导航 · 自动检测运行中的任务端口</p>
+  </div>
+  <div class="status-bar" id="statusBar"></div>
+  <div class="cards" id="cards"></div>
+  <div class="auto-refresh"><span class="pulse"></span>每 2 秒自动刷新</div>
+</div>
+<script>
+var LAN_IP = __LAN_IP_JSON__;
+var cardsEl = document.getElementById('cards');
+var statusBarEl = document.getElementById('statusBar');
+var isLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+
+function buildUrl(port, host) {
+  return 'http://' + host + ':' + port;
+}
+
+function render(ports) {
+  var host = isLocal ? 'localhost' : location.hostname;
+  statusBarEl.innerHTML = '<span class="status-badge">运行中：<strong>' + ports.length + '</strong> 个服务</span>' +
+    (isLocal && LAN_IP !== 'localhost'
+      ? '<span class="status-badge">局域网：<strong>' + LAN_IP + ':' + location.port + '</strong></span>'
+      : '');
+  if (ports.length === 0) {
+    cardsEl.innerHTML = '<div class="empty-state"><div class="icon">📡</div><p>暂无运行中的开发服务<br>在 Easy Build 中启动开发任务后，端口将自动出现在这里</p></div>';
+    return;
+  }
+  cardsEl.innerHTML = ports.map(function(p) {
+    var primaryUrl = buildUrl(p.port, host);
+    var displayName = p.groupName ? p.groupName + ' · ' + p.projectName : p.projectName;
+    var links = '<a class="visit-btn" href="' + escHtml(primaryUrl) + '" target="_blank" rel="noopener">访问 ↗</a>';
+    if (isLocal && LAN_IP !== 'localhost') {
+      var lanUrl = buildUrl(p.port, LAN_IP);
+      links += '<a class="visit-btn secondary" href="' + escHtml(lanUrl) + '" target="_blank" rel="noopener">局域网 ↗</a>';
+    }
+    return '<div class="card">' +
+      '<div class="card-info">' +
+        '<div class="card-title">' + escHtml(displayName) + '</div>' +
+        '<div class="card-subtitle">' + escHtml(p.title) + '</div>' +
+        (p.note ? '<div class="card-note">📝 ' + escHtml(p.note) + '</div>' : '') +
+      '</div>' +
+      '<div class="card-port">' +
+        '<span class="port-badge">:' + p.port + '</span>' +
+        links +
+      '</div>' +
+    '</div>';
+  }).join('');
+}
+
+function escHtml(s) {
+  var d = document.createElement('div');
+  d.appendChild(document.createTextNode(s));
+  return d.innerHTML;
+}
+
+async function refresh() {
+  try {
+    var resp = await fetch('/api/ports');
+    var data = await resp.json();
+    render(data);
+  } catch(e) {}
+}
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

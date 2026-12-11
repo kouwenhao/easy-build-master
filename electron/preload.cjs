@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld('deployMaster', {
   packageProject: (projectId, profileId, namingRule) =>
     ipcRenderer.invoke('tasks:package', { projectId, profileId, namingRule }),
   stopTask: (taskId) => ipcRenderer.invoke('tasks:stop', taskId),
+  scanPorts: () => ipcRenderer.invoke('ports:list'),
+  stopPortProcess: (port) => ipcRenderer.invoke('ports:stop', { port }),
+  openDevNavigation: () => ipcRenderer.invoke('shell:open-dev-navigation'),
   openPath: (targetPath) => ipcRenderer.invoke('shell:open-path', targetPath),
   openInEditor: (projectId, editorCommand, editorLabel) =>
     ipcRenderer.invoke('shell:open-in-editor', { projectId, editorCommand, editorLabel }),

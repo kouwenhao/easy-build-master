@@ -96,6 +96,7 @@ export interface TaskStateEvent {
   id: string;
   projectId: string;
   projectName: string;
+  runAlias?: string;
   profileName?: string;
   title: string;
   kind: TaskKind;
@@ -113,6 +114,7 @@ export interface TaskLogEvent {
   chunk: string;
   stream: 'stdout' | 'stderr' | 'system';
   timestamp: string;
+  truncated?: boolean;
 }
 
 export interface TaskPortInfo {
@@ -129,6 +131,19 @@ export interface TaskPortInfo {
 
 export interface RunTaskResult {
   taskId: string;
+}
+
+export interface PortUsage {
+  protocol: 'TCP' | 'UDP';
+  address: string;
+  port: number;
+  pid: number;
+  processName: string;
+  processStartedAt: string;
+  taskId?: string;
+  taskTitle?: string;
+  canStop: boolean;
+  blockedReason?: string;
 }
 
 export type UpdateStatus = 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
@@ -181,9 +196,12 @@ export interface DeployMasterApi {
   runShortcut: (projectId: string, shortcutId: string, note?: string) => Promise<RunTaskResult>;
   packageProject: (projectId: string, profileId?: string, namingRule?: string) => Promise<RunTaskResult>;
   stopTask: (taskId: string) => Promise<void>;
+  scanPorts: () => Promise<PortUsage[]>;
+  stopPortProcess: (port: PortUsage) => Promise<void>;
+  openDevNavigation: () => Promise<void>;
   openPath: (targetPath: string) => Promise<void>;
   openInEditor: (projectId: string, editorCommand: string, editorLabel?: string) => Promise<void>;
-  onAppQuitState: (listener: (event: AppQuitStateEvent) => void) => () => void;
+  onAppQuitState: (listener: (event: AppQuitStateEvent | null) => void) => () => void;
   onSystemStats: (listener: (event: SystemStatsSnapshot) => void) => () => void;
   onTaskUpdate: (listener: (event: TaskStateEvent) => void) => () => void;
   onTaskLog: (listener: (event: TaskLogEvent) => void) => () => void;

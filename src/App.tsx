@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { ProjectCard } from './components/ProjectCard';
+import { PortManager } from './components/PortManager';
 import { Icon } from './components/Icon';
-import { TaskConsole, type TaskView } from './components/TaskConsole';
+import { TaskConsole } from './components/TaskConsole';
 import { ToastRegion } from './components/ToastRegion';
 import type {
   AppQuitStateEvent,
@@ -10,7 +11,6 @@ import type {
   EditorOption,
   ProjectConfig,
   SystemStatsSnapshot,
-  TaskLogEvent,
   TaskStateEvent,
   UpdateProgressEvent,
 } from '../shared/types';
@@ -28,6 +28,7 @@ const EDITOR_OPTIONS_STORAGE_KEY = 'front-end-deploy-master-editor-options';
 const GLOBAL_NAMING_RULE_STORAGE_KEY = 'front-end-deploy-master-global-naming-rule';
 const DEFAULT_GLOBAL_NAMING_RULE = '{displayName}_{profile}_{datetime}';
 const ALIASES_STORAGE_KEY = 'front-end-deploy-master-shortcut-aliases';
+const MAX_COMPLETED_TASKS = 50;
 
 function getInitialThemePreference(): ThemePreference {
   const savedValue = localStorage.getItem(THEME_STORAGE_KEY);
@@ -199,6 +200,66 @@ function formatMemorySize(bytes: number | null | undefined) {
   return `${gigaBytes >= 10 ? gigaBytes.toFixed(0) : gigaBytes.toFixed(1)} GB`;
 }
 
+function pruneTaskHistory(tasks: Record<string, TaskStateEvent>) {
+  const taskList = Object.values(tasks);
+  const runningTasks = taskList.filter((task) => task.status === 'running');
+  const completedTasks = taskList
+    .filter((task) => task.status !== 'running')
+    .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
+    .slice(0, MAX_COMPLETED_TASKS);
+
+  return Object.fromEntries(
+    [...runningTasks, ...completedTasks].map((task) => [task.id, task]),
+  );
+}
+
+function SystemStatsBadges() {
+  const [systemStats, setSystemStats] = useState<SystemStatsSnapshot | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+
+    void window.deployMaster
+      .getSystemStats()
+      .then((stats) => {
+        if (mounted) {
+          setSystemStats(stats);
+        }
+      })
+      .catch(() => undefined);
+
+    const stopSystemStats = window.deployMaster.onSystemStats((payload) => {
+      setSystemStats(payload);
+    });
+
+    return () => {
+      mounted = false;
+      stopSystemStats();
+    };
+  }, []);
+
+  return (
+    <>
+      <div
+        className="badge-neutral rounded-full px-2.5 py-1.5 text-xs text-muted-ui font-medium"
+        title="当前设备 CPU 使用率"
+      >
+        CPU：{formatUsagePercent(systemStats?.cpuUsage)}
+      </div>
+      <div
+        className="badge-neutral rounded-full px-2.5 py-1.5 text-xs text-muted-ui font-medium"
+        title={
+          systemStats
+            ? `内存 ${formatMemorySize(systemStats.memoryUsed)} / ${formatMemorySize(systemStats.memoryTotal)}`
+            : '当前设备内存使用率'
+        }
+      >
+        内存：{formatUsagePercent(systemStats?.memoryUsage)}
+      </div>
+    </>
+  );
+}
+
 function hasProjectOrderChanged(previousProjects: ProjectConfig[], nextProjects: ProjectConfig[]) {
   if (previousProjects.length !== nextProjects.length) {
     return true;
@@ -260,14 +321,14 @@ function reorderEditorOptionList(
 
 export default function App() {
   const [projects, setProjects] = useState<ProjectConfig[]>([]);
-  const [tasks, setTasks] = useState<Record<string, TaskView>>({});
+  const [tasks, setTasks] = useState<Record<string, TaskStateEvent>>({});
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [systemStats, setSystemStats] = useState<SystemStatsSnapshot | null>(null);
   const [appQuitState, setAppQuitState] = useState<AppQuitStateEvent | null>(null);
   const [themePreference, setThemePreference] = useState<ThemePreference>(getInitialThemePreference);
   const [addingProject, setAddingProject] = useState(false);
   const [configAction, setConfigAction] = useState<'import' | 'export' | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isPortManagerOpen, setIsPortManagerOpen] = useState(false);
   const [isConfigSectionExpanded, setIsConfigSectionExpanded] = useState(false);
   const [isEditorSectionExpanded, setIsEditorSectionExpanded] = useState(false);
   const [editorOptions, setEditorOptions] = useState<EditorOption[]>(getInitialEditorOptions);
@@ -284,6 +345,7 @@ export default function App() {
   const aliasDropdownRef = useRef<HTMLDivElement | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [appVersion, setAppVersion] = useState('');
   const [sortMode, setSortMode] = useState(false);
   const [isProjectListVisible, setIsProjectListVisible] = useState(true);
   const [draggingEditorId, setDraggingEditorId] = useState<string | null>(null);
@@ -395,14 +457,15 @@ export default function App() {
     void loadProjects();
 
     const stopTaskUpdate = window.deployMaster.onTaskUpdate((payload: TaskStateEvent) => {
-      setTasks((current) => ({
-        ...current,
-        [payload.id]: {
-          ...(current[payload.id] ?? { logs: [] as TaskLogEvent[] }),
-          ...payload,
-          logs: current[payload.id]?.logs ?? [],
-        },
-      }));
+      setTasks((current) =>
+        pruneTaskHistory({
+          ...current,
+          [payload.id]: {
+            ...current[payload.id],
+            ...payload,
+          },
+        }),
+      );
       setSelectedTaskId(payload.id);
 
       if (payload.kind === 'package' && payload.status === 'success') {
@@ -419,49 +482,8 @@ export default function App() {
       }
     });
 
-    const stopTaskLog = window.deployMaster.onTaskLog((payload: TaskLogEvent) => {
-      setTasks((current) => {
-        const task = current[payload.taskId];
-
-        if (!task) {
-          return current;
-        }
-
-        return {
-          ...current,
-          [payload.taskId]: {
-            ...task,
-            logs: [...task.logs, payload],
-          },
-        };
-      });
-    });
-
     return () => {
       stopTaskUpdate();
-      stopTaskLog();
-    };
-  }, []);
-
-  useEffect(() => {
-    let mounted = true;
-
-    void window.deployMaster
-      .getSystemStats()
-      .then((stats) => {
-        if (mounted) {
-          setSystemStats(stats);
-        }
-      })
-      .catch(() => undefined);
-
-    const stopSystemStats = window.deployMaster.onSystemStats((payload) => {
-      setSystemStats(payload);
-    });
-
-    return () => {
-      mounted = false;
-      stopSystemStats();
     };
   }, []);
 
@@ -473,6 +495,14 @@ export default function App() {
     return () => {
       stopAppQuitState();
     };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void window.deployMaster.getAppVersion().then((version) => {
+      if (active) setAppVersion(version);
+    }).catch(() => undefined);
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -849,6 +879,14 @@ export default function App() {
     }
   };
 
+  const openDevNavigation = async () => {
+    try {
+      await window.deployMaster.openDevNavigation();
+    } catch (error) {
+      pushToast(formatErrorMessage(error), 'error');
+    }
+  };
+
   const openPath = async (targetPath: string) => {
     try {
       await window.deployMaster.openPath(targetPath);
@@ -1023,6 +1061,7 @@ export default function App() {
   return (
     <main className="min-h-screen px-4 py-4 text-primary-ui lg:px-6 lg:py-5">
       <ToastRegion toasts={toasts} />
+      {isPortManagerOpen ? <PortManager onClose={() => setIsPortManagerOpen(false)} onStopped={(message) => pushToast(message, 'success')} /> : null}
 
       {appQuitState ? (
         <div className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/42 px-4 backdrop-blur-[3px]">
@@ -1342,7 +1381,7 @@ export default function App() {
                 <div className="mt-3 space-y-3">
                   <div className="flex items-center gap-3">
                     <span className="badge-neutral rounded-full px-2.5 py-1 text-[11px]">
-                      当前版本 v{window.deployMaster.getAppVersion?.() || '1.0.0'}
+                      当前版本 {appVersion ? `v${appVersion}` : '读取中…'}
                     </span>
                     {updateProgress?.version ? (
                       <span className="badge-accent rounded-full px-2.5 py-1 text-[11px]">
@@ -1525,22 +1564,25 @@ export default function App() {
             <div className="badge-neutral rounded-full px-2.5 py-1.5 text-xs text-muted-ui font-medium">
               运行中：{runningTaskCount}
             </div>
-            <div
-              className="badge-neutral rounded-full px-2.5 py-1.5 text-xs text-muted-ui font-medium"
-              title="当前设备 CPU 使用率"
+            <SystemStatsBadges />
+            <button
+              type="button"
+              onClick={() => setIsPortManagerOpen(true)}
+              title="端口管理"
+              aria-label="打开端口管理"
+              className="btn-ghost inline-flex h-10 w-10 items-center justify-center rounded-full"
             >
-              CPU：{formatUsagePercent(systemStats?.cpuUsage)}
-            </div>
-            <div
-              className="badge-neutral rounded-full px-2.5 py-1.5 text-xs text-muted-ui font-medium"
-              title={
-                systemStats
-                  ? `内存 ${formatMemorySize(systemStats.memoryUsed)} / ${formatMemorySize(systemStats.memoryTotal)}`
-                  : '当前设备内存使用率'
-              }
+              <Icon name="connections" className="text-[16px]" />
+            </button>
+            <button
+              type="button"
+              onClick={openDevNavigation}
+              title="在浏览器中打开开发服务导航（localhost:8000）"
+              aria-label="打开开发服务导航"
+              className="btn-ghost inline-flex h-10 w-10 items-center justify-center rounded-full"
             >
-              内存：{formatUsagePercent(systemStats?.memoryUsage)}
-            </div>
+              <Icon name="global" className="text-[16px]" />
+            </button>
             <button
               type="button"
               onClick={() => {

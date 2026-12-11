@@ -2,18 +2,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { TaskLogEvent, TaskStateEvent } from '../../shared/types';
 import { Icon } from './Icon';
-
-export interface TaskView extends TaskStateEvent {
-  logs: TaskLogEvent[];
-}
+import { MAX_LOG_LINES, TaskLogBuffer } from '../taskLogs';
 
 interface TaskConsoleProps {
-  tasks: TaskView[];
+  tasks: TaskStateEvent[];
   selectedTaskId: string | null;
   onSelect: (taskId: string) => void;
   onStop: (taskId: string) => void;
   onOpenPath: (targetPath: string) => void;
 }
+
+const LOG_BATCH_INTERVAL_MS = 200;
 
 const statusStyles: Record<TaskStateEvent['status'], string> = {
   running: 'status-running',
@@ -68,7 +67,12 @@ export function TaskConsole({
   onOpenPath,
 }: TaskConsoleProps) {
   const logContainerRef = useRef<HTMLPreElement>(null);
+  const buffersRef = useRef(new Map<string, TaskLogBuffer>());
+  const selectedIdRef = useRef<string | null>(null);
+  const renderedRevisionRef = useRef(-1);
+  const shouldFollowLogTailRef = useRef(true);
   const [isTaskListVisible, setIsTaskListVisible] = useState(true);
+  const [visibleLogs, setVisibleLogs] = useState<{ taskId: string | null; logs: TaskLogEvent[]; truncated: boolean }>({ taskId: null, logs: [], truncated: false });
 
   const selectedTask = useMemo(() => {
     if (!tasks.length) {
@@ -82,6 +86,44 @@ export function TaskConsole({
     return tasks.find((task) => task.id === selectedTaskId) ?? tasks[0];
   }, [selectedTaskId, tasks]);
 
+  const selectedLogs = selectedTask?.id === visibleLogs.taskId ? visibleLogs.logs : [];
+
+  useEffect(() => {
+    const stopTaskLog = window.deployMaster.onTaskLog((payload) => {
+      let buffer = buffersRef.current.get(payload.taskId);
+      if (!buffer) { buffer = new TaskLogBuffer(); buffersRef.current.set(payload.taskId, buffer); }
+      buffer.append(payload);
+    });
+    const timer = window.setInterval(() => {
+      const id = selectedIdRef.current;
+      const buffer = id ? buffersRef.current.get(id) : undefined;
+      if (!buffer || buffer.revision === renderedRevisionRef.current) return;
+      renderedRevisionRef.current = buffer.revision;
+      const snapshot = buffer.snapshot();
+      setVisibleLogs({ taskId: id, logs: snapshot.logs, truncated: snapshot.truncated });
+    }, LOG_BATCH_INTERVAL_MS);
+    return () => { stopTaskLog(); window.clearInterval(timer); };
+  }, []);
+
+  useEffect(() => {
+    const activeTaskIds = new Set(tasks.map((task) => task.id));
+    for (const id of buffersRef.current.keys()) {
+      if (!activeTaskIds.has(id)) buffersRef.current.delete(id);
+    }
+  }, [tasks]);
+
+  useEffect(() => {
+    const id = selectedTask?.id ?? null;
+    selectedIdRef.current = id;
+    const snapshot = id ? buffersRef.current.get(id)?.snapshot() : undefined;
+    renderedRevisionRef.current = snapshot?.revision ?? -1;
+    setVisibleLogs({ taskId: id, logs: snapshot?.logs ?? [], truncated: snapshot?.truncated ?? false });
+  }, [selectedTask?.id]);
+
+  useEffect(() => {
+    shouldFollowLogTailRef.current = true;
+  }, [selectedTask?.id]);
+
   useEffect(() => {
     const element = logContainerRef.current;
 
@@ -89,8 +131,16 @@ export function TaskConsole({
       return;
     }
 
-    element.scrollTop = element.scrollHeight;
-  }, [selectedTask]);
+    if (!shouldFollowLogTailRef.current) {
+      return;
+    }
+
+    const frameId = window.requestAnimationFrame(() => {
+      element.scrollTop = element.scrollHeight;
+    });
+
+    return () => window.cancelAnimationFrame(frameId);
+  }, [selectedLogs, selectedTask?.id]);
 
   return (
     <section
@@ -124,6 +174,7 @@ export function TaskConsole({
                 {tasks.map((task) => (
                   <button
                     key={task.id}
+                    data-task-id={task.id}
                     type="button"
                     onClick={() => onSelect(task.id)}
                     className={`surface-item surface-item-hover w-full rounded-xl px-3 py-2.5 text-left ${
@@ -136,6 +187,14 @@ export function TaskConsole({
                       <div className="min-w-0">
                         <p className="text-primary-ui truncate text-sm font-medium">{task.title}</p>
                         <p className="text-muted-ui mt-1 truncate text-xs">{task.projectName}</p>
+                        {task.runAlias ? (
+                          <p
+                            className="text-secondary-ui mt-1 truncate text-xs"
+                            title={`运行别名：${task.runAlias}`}
+                          >
+                            运行别名：{task.runAlias}
+                          </p>
+                        ) : null}
                       </div>
                       <span
                         title={statusText[task.status]}
@@ -163,6 +222,11 @@ export function TaskConsole({
             <p className="text-muted-ui mt-1 truncate text-xs">
               {selectedTask?.command ?? '点击项目卡片中的按钮即可执行命令'}
             </p>
+            {selectedTask?.runAlias ? (
+              <p className="text-secondary-ui mt-1 truncate text-xs" title={selectedTask.runAlias}>
+                运行别名：{selectedTask.runAlias}
+              </p>
+            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -225,13 +289,22 @@ export function TaskConsole({
           </div>
         </div>
 
+        <div className="text-faint-ui border-b border-[color:var(--border)] px-4 py-2 text-[10px]" data-testid="log-limit-notice">
+          {visibleLogs.taskId === selectedTask?.id && visibleLogs.truncated ? '较早的日志已隐藏，' : ''}仅显示最近 {MAX_LOG_LINES} 行日志
+        </div>
         <pre
           ref={logContainerRef}
+          data-testid="task-log-output"
+          onScroll={(event) => {
+            const element = event.currentTarget;
+            shouldFollowLogTailRef.current =
+              element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+          }}
           className="console-body min-h-0 flex-1 overflow-auto px-4 py-3 font-mono text-[11px] leading-5 whitespace-pre-wrap break-words"
         >
           {selectedTask
-            ? selectedTask.logs.length > 0
-              ? selectedTask.logs.map((log, index) => (
+            ? selectedLogs.length > 0
+              ? selectedLogs.map((log, index) => (
                   <span
                     key={`${log.timestamp}-${index}`}
                     className={

@@ -13,6 +13,9 @@ dist-ssr
 *.local
 release-build/
 release-build-fixed/
+.tools/
+src-tauri/target/
+src-tauri/gen/
 
 # Editor directories and files
 .vscode/*
