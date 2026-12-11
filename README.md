@@ -3,6 +3,9 @@
 Windows 桌面端前端项目管理与发布工具。  
 用于统一管理本地前端项目、执行快捷命令、编辑 `.env` 文件，并将构建产物一键压缩为 zip 发布包。
 
+**最新版本 v1.0.2** 采用 Tauri 2 + Rust，提供 Windows x64 安装包。
+前往 [GitHub 发行页](https://github.com/kouwenhao/easy-build-master/releases/tag/v1.0.2) 下载，或查看 [更新日志](./CHANGELOG.md)。
+
 ![应用总览](./docs/images/overview.png)
 
 > 当前文档中的界面截图由内置模拟项目数据生成，便于稳定展示主要功能和交互布局。
@@ -15,7 +18,7 @@ Windows 桌面端前端项目管理与发布工具。
 - 应用内实时查看任务日志，并可停止运行中的命令
 - 控制台仅保留最近 500 行日志；后台任务输出不会触发当前日志视图刷新
 - 顶部端口管理图标可扫描 TCP / UDP 占用，按端口、PID、进程名搜索并结束占用进程
-- 顶部“开发服务导航”按钮可在默认浏览器打开 `http://localhost:8000/`，查看运行中的开发服务
+- 点击顶部地球图标，在默认浏览器打开 `http://localhost:8000/`，查看运行中的开发服务
 - 一键构建并导出发布 zip
 - 默认导出目录为 `dist-releases`
 - 压缩包命名格式：`项目别名或项目名_YYYY年MM月DD日_HH时mm分ss秒.zip`
@@ -92,6 +95,7 @@ src-tauri/target/release/bundle/nsis/Front-End Deploy Master_1.0.2_x64-setup.exe
 
 - [项目介绍](./docs/项目介绍.md)
 - [使用教程](./docs/使用教程.md)
+- [Tauri 迁移与发布](./docs/Tauri迁移.md)
 
 ## 常用命令
 
@@ -151,4 +155,4 @@ src-tauri/target/   Rust 编译产物与 Windows 安装包（忽略提交）
 
 旧版 Chromium localStorage 中的主题、编辑器列表、全局命名规则和运行别名历史不会自动迁移，需要在设置中重新配置。
 
-自动更新已接入 Tauri Updater，但旧版 electron-updater 的更新文件不能直接复用。发布者需要生成并保管签名密钥、配置公钥，再发布 Tauri 的 `latest.json` 和签名安装包。详见 [Tauri 迁移与发布](./docs/Tauri迁移.md)。
+v1.0.2 请从发行页下载安装包手动更新。配置应用内更新的步骤见 [Tauri 迁移与发布](./docs/Tauri迁移.md)。
